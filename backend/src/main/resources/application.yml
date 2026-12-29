@@ -1,0 +1,57 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: gridweaver
+  threads:
+    virtual:
+      enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: "1"
+      retries: 3
+      properties:
+        linger.ms: 10
+        batch.size: 32768
+    consumer:
+      group-id: gridweaver-state-engine
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        spring.json.trusted.packages: "*"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,threaddump
+  endpoint:
+    health:
+      show-details: always
+
+gridweaver:
+  kafka:
+    mode: ${KAFKA_MODE:external}
+    topics:
+      telemetry: iot-telemetry
+      battery-events: battery-events
+      grid-alerts: grid-alerts
+      device-status: device-status
+  thresholds:
+    demand-discharge-threshold-pct: ${GRIDWEAVER_DEMAND_DISCHARGE_THRESHOLD_PCT:80.0}
+    solar-surplus-threshold-pct: ${GRIDWEAVER_SOLAR_SURPLUS_THRESHOLD_PCT:105.0}
+    battery-max-charge-pct: ${GRIDWEAVER_BATTERY_MAX_CHARGE_PCT:98.0}
+    battery-min-reserve-pct: ${GRIDWEAVER_BATTERY_MIN_RESERVE_PCT:12.0}
+    low-solar-threshold-pct: ${GRIDWEAVER_LOW_SOLAR_THRESHOLD_PCT:35.0}
+  simulator:
+    initial-solar-nodes: ${GRIDWEAVER_INITIAL_SOLAR_NODES:100}
+    initial-battery-nodes: ${GRIDWEAVER_INITIAL_BATTERY_NODES:50}
+    initial-monitor-nodes: ${GRIDWEAVER_INITIAL_MONITOR_NODES:20}
+    tick-interval-ms: ${GRIDWEAVER_SIMULATION_TICK_MS:2000}
+    auto-start: ${GRIDWEAVER_AUTO_START_SIMULATION:true}
+    max-stress-devices: 60000
