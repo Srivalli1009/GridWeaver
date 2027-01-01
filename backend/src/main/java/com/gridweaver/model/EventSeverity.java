@@ -1,7 +1,8 @@
 package com.gridweaver.model;
 
 public enum EventSeverity {
-    INFO,
+    CRITICAL,
     WARNING,
-    CRITICAL
+    INFO,
+    SUCCESS
 }

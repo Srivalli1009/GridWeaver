@@ -135,4 +135,27 @@ class GridWeaverIntegrationTests {
         simulatorService.restoreNormalConditions();
         assertThat(evaluationService.buildDashboardOverview().faultyDevices()).isZero();
     }
+
+    @Test
+    void eventAcknowledgementDoesNotResolveAndTransitionHistoryIsTracked() {
+        var events = repository.findRecentEvents(10);
+        assertThat(events).isNotEmpty();
+        String evtId = events.getFirst().id();
+
+        var acked = repository.acknowledgeEvent(evtId, "TestOperator");
+        assertThat(acked.acknowledged()).isTrue();
+        assertThat(acked.resolved()).isFalse();
+
+        var resolved = repository.resolveEvent(evtId, "TestOperator");
+        assertThat(resolved.resolved()).isTrue();
+
+        batteryStateMachineService.transitionBattery(
+                "BAT-002", BatteryEvent.DEVICE_FAILURE, "Check timeline", "JUnit", true);
+        assertThat(repository.findBatteryTransitions("BAT-002")).isNotEmpty();
+        batteryStateMachineService.transitionBattery(
+                "BAT-002", BatteryEvent.RECOVER_DEVICE, "Recover timeline", "JUnit", true);
+
+        var health = metricsService.buildSystemHealthStatus();
+        assertThat(health.actuatorHealthStatus()).isNotBlank();
+    }
 }

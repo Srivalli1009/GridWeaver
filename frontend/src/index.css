@@ -16,8 +16,8 @@
 
 /* Custom dark command center scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 ::-webkit-scrollbar-track {
   background: #0a101e;
@@ -32,7 +32,7 @@
 
 /* Dark theme styling for OpenStreetMap tiles inside Leaflet */
 .gridweaver-dark-map .leaflet-tile-pane {
-  filter: invert(93%) hue-rotate(180deg) brightness(92%) contrast(90%) saturate(75%);
+  filter: invert(93%) hue-rotate(180deg) brightness(91%) contrast(92%) saturate(75%);
 }
 
 .leaflet-container {
@@ -42,24 +42,134 @@
 
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {
-  background: #0f172a !important;
+  background: #0d1424 !important;
   color: #e2e8f0 !important;
-  border: 1px solid #1e2b45 !important;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65) !important;
+  border: 1px solid #263656 !important;
+  border-radius: 12px !important;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.72) !important;
 }
 
 .leaflet-popup-close-button {
   color: #94a3b8 !important;
+  top: 8px !important;
+  right: 8px !important;
 }
 
-/* Animated dashed power flow lines between surplus and deficit zones */
+/* Animated directional energy flows */
 @keyframes powerFlowDash {
   to {
-    stroke-dashoffset: -40;
+    stroke-dashoffset: -44;
   }
 }
 
 .power-flow-line {
-  stroke-dasharray: 10 10;
-  animation: powerFlowDash 1.2s linear infinite;
+  stroke-dasharray: 10 12;
+  animation: powerFlowDash 1.15s linear infinite;
+}
+
+.power-flow-line-slow {
+  stroke-dasharray: 6 10;
+  animation: powerFlowDash 1.8s linear infinite;
+}
+
+/* Custom SVG GIS Marker Rings (selective, performance-tuned) */
+.gw-svg-marker {
+  background: transparent !important;
+  border: none !important;
+}
+
+@keyframes gwRingPulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+@keyframes gwFaultBlink {
+  0%, 100% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.3;
+    transform: scale(1.16);
+  }
+}
+
+@keyframes gwChargeSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.gw-marker-shell {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.2s ease;
+}
+
+.gw-marker-shell:hover {
+  transform: scale(1.12);
+}
+
+.gw-ring-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  animation: gwRingPulse 2.1s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+  pointer-events: none;
+}
+
+.gw-ring-fault {
+  position: absolute;
+  inset: -1px;
+  border-radius: 9999px;
+  border: 2px solid #ef4444;
+  animation: gwFaultBlink 0.95s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.gw-ring-charging {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px dashed #3b82f6;
+  animation: gwChargeSpin 6s linear infinite;
+  pointer-events: none;
+}
+
+.gw-ring-discharging {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2px solid #f97316;
+  animation: gwRingPulse 1.5s ease-out infinite;
+  pointer-events: none;
+}
+
+/* Battery card subtle charge shimmer */
+@keyframes bessChargeSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.bess-charge-sweep {
+  animation: bessChargeSweep 2.2s ease-in-out infinite;
 }

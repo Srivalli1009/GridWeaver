@@ -23,6 +23,9 @@ public record DashboardOverview(
         boolean simulationRunning,
         List<ZoneStatus> zones,
         List<PowerRedistribution> activeRedistributions,
+        List<EnergyFlowLink> energyFlows,
+        double gridImportKw,
+        double gridExportKw,
         List<GridAlert> activeAlerts,
         List<GridEvent> recentEvents,
         Instant timestamp

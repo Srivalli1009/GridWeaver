@@ -1,4 +1,15 @@
-import { Activity, Cpu, Database, Gauge, HardDrive, Network, Server, Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Activity,
+  Cpu,
+  Database,
+  Gauge,
+  HardDrive,
+  Network,
+  Radio,
+  Server,
+  Zap,
+} from 'lucide-react';
 import {
   CartesianGrid,
   Line,
@@ -8,53 +19,136 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { gridApi } from '../api/gridApi';
 import KpiCard from '../components/KpiCard';
+import StatusBadge from '../components/StatusBadge';
 
-export default function PerformancePage({ performance, metricsHistory }) {
-  if (!performance) {
+export default function PerformancePage({ performance, metricsHistory, wsConnected }) {
+  const [systemHealth, setSystemHealth] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      gridApi
+        .getSystemHealth()
+        .then((res) => {
+          if (!cancelled) setSystemHealth(res);
+        })
+        .catch(() => {});
+    load();
+    const id = setInterval(load, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, []);
+
+  const perf = systemHealth?.performance || performance;
+  if (!perf) {
     return (
       <div className="p-8 text-center text-slate-400 bg-[#0d1424] border border-[#1e2b45] rounded-xl">
-        Waiting for backend JVM & Virtual Thread metrics...
+        Waiting for backend JVM, Micrometer & Virtual Thread metrics...
       </div>
     );
   }
 
-  const topicEntries = Object.entries(performance.kafkaTopicCounts || {});
+  const topicEntries = Object.entries(perf.kafkaTopicCounts || {});
   const heapPct =
-    performance.heapMaxMb > 0
-      ? Math.min(100, (performance.heapUsedMb / performance.heapMaxMb) * 100)
-      : 0;
+    perf.heapMaxMb > 0 ? Math.min(100, (perf.heapUsedMb / perf.heapMaxMb) * 100) : 0;
 
   return (
     <div className="space-y-6">
-      {/* Virtual Threads, Throughput & Memory Metrics */}
+      {/* Component Status Row (Kafka Producer, Consumer, WebSocket, Actuator) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-4 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-mono uppercase text-slate-400">
+              Kafka Producer
+            </p>
+            <p className="text-sm font-semibold text-white mt-1">
+              {perf.kafkaPublishedCount.toLocaleString()} sent
+            </p>
+            <p className="text-[11px] text-slate-400 font-mono">Mode: {perf.kafkaMode}</p>
+          </div>
+          <StatusBadge value={systemHealth?.kafkaProducerStatus || 'UP'} />
+        </div>
+
+        <div className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-4 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-mono uppercase text-slate-400">
+              Kafka Consumer
+            </p>
+            <p className="text-sm font-semibold text-white mt-1">
+              {perf.kafkaConsumedCount.toLocaleString()} consumed
+            </p>
+            <p className="text-[11px] text-slate-400 font-mono">
+              Containers:{' '}
+              {systemHealth?.micrometerMetrics?.listenerContainersRunning ?? '--'}/
+              {systemHealth?.micrometerMetrics?.listenerContainersTotal ?? '--'}
+            </p>
+          </div>
+          <StatusBadge value={systemHealth?.kafkaConsumerStatus || 'UP'} />
+        </div>
+
+        <div className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-4 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-mono uppercase text-slate-400">
+              WebSocket Gateway
+            </p>
+            <p className="text-sm font-semibold text-white mt-1">
+              {systemHealth?.connectedWebsocketClients ?? (wsConnected ? 1 : 0)} client(s)
+            </p>
+            <p className="text-[11px] text-slate-400 font-mono">Endpoint: /ws/grid</p>
+          </div>
+          <StatusBadge
+            value={wsConnected ? 'UP' : systemHealth?.websocketStatus || 'READY'}
+          />
+        </div>
+
+        <div className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-4 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-mono uppercase text-slate-400">
+              Spring Boot Actuator
+            </p>
+            <p className="text-sm font-semibold text-white mt-1">
+              Micrometer Registry
+            </p>
+            <p className="text-[11px] text-slate-400 font-mono">
+              Uptime: {perf.uptimeSeconds}s
+            </p>
+          </div>
+          <StatusBadge value={systemHealth?.actuatorHealthStatus || 'UP'} />
+        </div>
+      </div>
+
+      {/* Virtual Threads, Connections & Telemetry Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard
           title="Active Virtual Threads"
-          value={performance.activeVirtualThreads.toLocaleString()}
-          subtitle={`JVM carrier threads: ${performance.jvmPlatformThreads}`}
+          value={perf.activeVirtualThreads.toLocaleString()}
+          subtitle={`JVM carrier platform threads: ${perf.jvmPlatformThreads}`}
           icon={Cpu}
           accent="cyan"
         />
         <KpiCard
-          title="Active Device Connections"
-          value={performance.activeDeviceConnections.toLocaleString()}
-          subtitle={`CPU cores: ${performance.availableProcessors}`}
+          title="Active IoT Connections"
+          value={perf.activeDeviceConnections.toLocaleString()}
+          subtitle={`Available CPU cores: ${perf.availableProcessors}`}
           icon={Network}
           accent="emerald"
         />
         <KpiCard
-          title="Telemetry Received / Processed"
-          value={`${performance.totalEventsProcessed.toLocaleString()}`}
-          subtitle={`Received: ${performance.totalEventsReceived.toLocaleString()} · Errors: ${performance.totalErrors}`}
+          title="Events Received / Processed"
+          value={perf.totalEventsProcessed.toLocaleString()}
+          subtitle={`Received: ${perf.totalEventsReceived.toLocaleString()} · Errors: ${perf.totalErrors}`}
           icon={Activity}
           accent="blue"
         />
         <KpiCard
-          title="Event Throughput"
-          value={performance.throughputEventsPerSec.toFixed(1)}
+          title="Processing Throughput"
+          value={perf.throughputEventsPerSec.toFixed(1)}
           unit="ev/s"
-          subtitle={`Avg latency: ${performance.avgProcessingLatencyMs.toFixed(2)} ms`}
+          subtitle={`Avg latency: ${perf.avgProcessingLatencyMs.toFixed(2)} ms`}
           icon={Zap}
           accent="orange"
         />
@@ -63,45 +157,52 @@ export default function PerformancePage({ performance, metricsHistory }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard
           title="Avg Processing Latency"
-          value={performance.avgProcessingLatencyMs.toFixed(2)}
+          value={perf.avgProcessingLatencyMs.toFixed(2)}
           unit="ms"
-          subtitle={`Peak latency: ${performance.maxProcessingLatencyMs.toFixed(2)} ms`}
+          subtitle={`Peak observed: ${perf.maxProcessingLatencyMs.toFixed(2)} ms`}
           icon={Gauge}
           accent="cyan"
         />
         <KpiCard
-          title="Kafka Messages Published"
-          value={performance.kafkaPublishedCount.toLocaleString()}
-          subtitle={`Mode: ${performance.kafkaMode}`}
+          title="Kafka Published"
+          value={perf.kafkaPublishedCount.toLocaleString()}
+          subtitle="Across 4 Kafka topics"
           icon={Database}
           accent="emerald"
         />
         <KpiCard
-          title="Kafka Messages Consumed"
-          value={performance.kafkaConsumedCount.toLocaleString()}
-          subtitle={`Kafka errors: ${performance.kafkaErrorCount}`}
+          title="Kafka Consumed"
+          value={perf.kafkaConsumedCount.toLocaleString()}
+          subtitle={`Kafka error count: ${perf.kafkaErrorCount}`}
           icon={Server}
           accent="blue"
         />
         <KpiCard
-          title="JVM Heap Memory Usage"
-          value={`${performance.heapUsedMb.toFixed(0)}`}
-          unit={`/ ${performance.heapMaxMb.toFixed(0)} MB`}
-          subtitle={`Non-heap: ${performance.nonHeapUsedMb.toFixed(0)} MB · Uptime ${performance.uptimeSeconds}s`}
+          title="Application Memory Usage"
+          value={perf.heapUsedMb.toFixed(0)}
+          unit={`/ ${perf.heapMaxMb.toFixed(0)} MB`}
+          subtitle={`Non-heap: ${perf.nonHeapUsedMb.toFixed(0)} MB (${heapPct.toFixed(1)}%)`}
           icon={HardDrive}
           accent={heapPct > 85 ? 'red' : 'slate'}
         />
       </div>
 
-      {/* Live Throughput & Memory Charts + Kafka Topic Breakdown */}
+      {/* Live Throughput Chart + Kafka Topic & Micrometer Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 bg-[#0d1424] border border-[#1e2b45] rounded-xl p-5">
-          <h3 className="text-sm font-semibold text-white">
-            Live Ingestion Throughput & Latency
-          </h3>
-          <p className="text-xs text-slate-400 mb-4">
-            Measured on actual backend Virtual Threads & Kafka consumer pipeline
-          </p>
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="text-sm font-semibold text-white">
+                Virtual Thread Throughput & Ingestion Latency
+              </h3>
+              <p className="text-xs text-slate-400">
+                Measured directly on Java 21 Project Loom ingestion & Kafka consumers
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono text-cyan-400">
+              <Radio className="w-3.5 h-3.5" /> Live Telemetry
+            </span>
+          </div>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={metricsHistory || []}>
@@ -144,13 +245,15 @@ export default function PerformancePage({ performance, metricsHistory }) {
 
         <div className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-5 space-y-4">
           <div>
-            <h3 className="text-sm font-semibold text-white">Kafka Topic Counters</h3>
+            <h3 className="text-sm font-semibold text-white">
+              Kafka Topics & JVM Memory
+            </h3>
             <p className="text-xs text-slate-400">
-              Published and consumed messages per topic
+              Real message counts per Kafka topic
             </p>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
             {topicEntries.map(([topic, count]) => (
               <div
                 key={topic}
@@ -166,7 +269,7 @@ export default function PerformancePage({ performance, metricsHistory }) {
 
           <div className="pt-2 border-t border-[#1e2b45] space-y-2 text-xs">
             <div className="flex justify-between text-slate-400">
-              <span>Heap Utilization</span>
+              <span>JVM Heap Utilization</span>
               <span className="font-mono text-slate-200">{heapPct.toFixed(1)}%</span>
             </div>
             <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">

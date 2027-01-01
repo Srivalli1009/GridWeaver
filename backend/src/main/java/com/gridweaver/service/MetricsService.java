@@ -2,6 +2,13 @@ package com.gridweaver.service;
 
 import com.gridweaver.config.GridWeaverProperties;
 import com.gridweaver.model.PerformanceMetrics;
+import com.gridweaver.model.SystemHealthStatus;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.actuate.health.HealthEndpoint;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
+import org.springframework.kafka.listener.MessageListenerContainer;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -9,6 +16,7 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.ThreadMXBean;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -18,12 +26,15 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * Collects authentic JVM, Virtual Thread, Kafka, and telemetry ingestion performance metrics.
+ * Collects authentic JVM, Virtual Thread, Micrometer, Kafka, WebSocket, and ingestion performance metrics.
  */
 @Service
 public class MetricsService {
 
     private final GridWeaverProperties properties;
+    private final ObjectProvider<KafkaListenerEndpointRegistry> listenerRegistryProvider;
+    private final ObjectProvider<HealthEndpoint> healthEndpointProvider;
+    private final GridWebSocketHandler webSocketHandler;
     private final Instant startedAt = Instant.now();
 
     private final AtomicLong activeVirtualThreads = new AtomicLong(0);
@@ -49,12 +60,44 @@ public class MetricsService {
     private final AtomicInteger stressTestTargetConnections = new AtomicInteger(0);
     private final AtomicLong stressTestCompletedMessages = new AtomicLong(0);
 
-    public MetricsService(GridWeaverProperties properties) {
+    public MetricsService(
+            GridWeaverProperties properties,
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<KafkaListenerEndpointRegistry> listenerRegistryProvider,
+            ObjectProvider<HealthEndpoint> healthEndpointProvider,
+            GridWebSocketHandler webSocketHandler
+    ) {
         this.properties = properties;
+        this.listenerRegistryProvider = listenerRegistryProvider;
+        this.healthEndpointProvider = healthEndpointProvider;
+        this.webSocketHandler = webSocketHandler;
+
         kafkaTopicCounts.put(properties.getKafka().getTopics().getTelemetry(), new LongAdder());
         kafkaTopicCounts.put(properties.getKafka().getTopics().getBatteryEvents(), new LongAdder());
         kafkaTopicCounts.put(properties.getKafka().getTopics().getGridAlerts(), new LongAdder());
         kafkaTopicCounts.put(properties.getKafka().getTopics().getDeviceStatus(), new LongAdder());
+
+        MeterRegistry registry = meterRegistryProvider.getIfAvailable();
+        if (registry != null) {
+            Gauge.builder("gridweaver.virtual_threads.active", activeVirtualThreads, AtomicLong::get)
+                    .description("Active Java 21 Virtual Threads processing telemetry")
+                    .register(registry);
+            Gauge.builder("gridweaver.devices.connected", activeDeviceConnections, AtomicLong::get)
+                    .description("Active IoT device connections")
+                    .register(registry);
+            Gauge.builder("gridweaver.events.received", totalEventsReceived, LongAdder::sum)
+                    .description("Total telemetry events received")
+                    .register(registry);
+            Gauge.builder("gridweaver.events.processed", totalEventsProcessed, LongAdder::sum)
+                    .description("Total telemetry events processed")
+                    .register(registry);
+            Gauge.builder("gridweaver.kafka.published", kafkaPublishedCount, LongAdder::sum)
+                    .description("Kafka messages published")
+                    .register(registry);
+            Gauge.builder("gridweaver.kafka.consumed", kafkaConsumedCount, LongAdder::sum)
+                    .description("Kafka messages consumed")
+                    .register(registry);
+        }
     }
 
     @Scheduled(fixedRate = 1000)
@@ -183,6 +226,69 @@ public class MetricsService {
                 stressTestTargetConnections.get(),
                 stressTestCompletedMessages.get(),
                 properties.getKafka().getMode(),
+                Instant.now()
+        );
+    }
+
+    public SystemHealthStatus buildSystemHealthStatus() {
+        PerformanceMetrics perf = snapshot();
+
+        String producerStatus = kafkaErrorCount.sum() > 0 && kafkaPublishedCount.sum() == 0
+                ? "DEGRADED"
+                : (kafkaPublishedCount.sum() > 0 ? "UP" : "IDLE");
+
+        String consumerStatus = "IDLE";
+        int runningContainers = 0;
+        int totalContainers = 0;
+        KafkaListenerEndpointRegistry registry = listenerRegistryProvider.getIfAvailable();
+        if (registry != null) {
+            Collection<MessageListenerContainer> containers = registry.getListenerContainers();
+            totalContainers = containers.size();
+            for (MessageListenerContainer container : containers) {
+                if (container.isRunning()) {
+                    runningContainers++;
+                }
+            }
+            if (totalContainers > 0 && runningContainers == totalContainers) {
+                consumerStatus = "UP";
+            } else if (runningContainers > 0) {
+                consumerStatus = "DEGRADED";
+            } else if (totalContainers > 0) {
+                consumerStatus = "DOWN";
+            }
+        }
+
+        int wsClients = webSocketHandler.getConnectedClientCount();
+        String wsStatus = wsClients > 0 ? "UP" : "READY";
+
+        String actuatorStatus = "UP";
+        HealthEndpoint healthEndpoint = healthEndpointProvider.getIfAvailable();
+        if (healthEndpoint != null) {
+            try {
+                actuatorStatus = healthEndpoint.health().getStatus().getCode();
+            } catch (Exception ignored) {
+                actuatorStatus = "UNKNOWN";
+            }
+        }
+
+        Map<String, Object> micrometer = new LinkedHashMap<>();
+        micrometer.put("virtualThreadsActive", perf.activeVirtualThreads());
+        micrometer.put("jvmPlatformThreads", perf.jvmPlatformThreads());
+        micrometer.put("listenerContainersRunning", runningContainers);
+        micrometer.put("listenerContainersTotal", totalContainers);
+        micrometer.put("avgProcessingLatencyMs", perf.avgProcessingLatencyMs());
+        micrometer.put("throughputEventsPerSec", perf.throughputEventsPerSec());
+        micrometer.put("heapUtilizationPct",
+                perf.heapMaxMb() > 0 ? round2((perf.heapUsedMb() / perf.heapMaxMb()) * 100.0) : 0.0);
+
+        return new SystemHealthStatus(
+                perf,
+                producerStatus,
+                consumerStatus,
+                wsStatus,
+                wsClients,
+                actuatorStatus,
+                micrometer,
                 Instant.now()
         );
     }

@@ -8,6 +8,12 @@ public record EnergyAnalyticsResponse(
         List<AnalyticsPoint> timeSeries,
         List<ZoneAnalytics> zoneStats,
         BatteryDistributionStats batteryStats,
+        double gridImportKw,
+        double gridExportKw,
+        double totalChargingKw,
+        double totalDischargingKw,
+        double availableStoredEnergyKwh,
+        String timeRange,
         Instant timestamp
 ) {
     public record AnalyticsPoint(
@@ -19,7 +25,10 @@ public record EnergyAnalyticsResponse(
             double batteryDischargingKw,
             int chargingCount,
             int dischargingCount,
-            double gridStabilityPct
+            double gridStabilityPct,
+            double availableStoredKwh,
+            double gridImportKw,
+            double gridExportKw
     ) {}
 
     public record ZoneAnalytics(

@@ -6,11 +6,13 @@ import com.gridweaver.model.BatteryEvent;
 import com.gridweaver.model.BatteryState;
 import com.gridweaver.model.DashboardOverview;
 import com.gridweaver.model.DeviceOperatingState;
+import com.gridweaver.model.DeviceTelemetryPoint;
 import com.gridweaver.model.DeviceType;
 import com.gridweaver.model.EnergyAnalyticsResponse;
 import com.gridweaver.model.EnergyAnalyticsResponse.AnalyticsPoint;
 import com.gridweaver.model.EnergyAnalyticsResponse.BatteryDistributionStats;
 import com.gridweaver.model.EnergyAnalyticsResponse.ZoneAnalytics;
+import com.gridweaver.model.EnergyFlowLink;
 import com.gridweaver.model.EventSeverity;
 import com.gridweaver.model.GridAlert;
 import com.gridweaver.model.GridEvent;
@@ -210,13 +212,20 @@ public class GridEvaluationService {
             return;
         }
 
-        if (device.getOperatingState() == DeviceOperatingState.FAULT) {
+        if (device.getOperatingState() == DeviceOperatingState.FAULT
+                || device.getOperatingState() == DeviceOperatingState.OFFLINE) {
             return;
         }
 
         if (device.getType() == DeviceType.SOLAR_PANEL) {
-            device.setCurrentGenerationKw(round2(payload.powerGenerationKw()));
+            double gen = round2(payload.powerGenerationKw());
+            device.setCurrentGenerationKw(gen);
             device.setCurrentConsumptionKw(round2(payload.powerConsumptionKw()));
+            device.setVoltageV(382.0);
+            device.setCurrentA(round2((gen * 1000.0) / 382.0));
+            device.setTemperatureC(round2(31.0 + (gen / Math.max(1.0, device.getRatedCapacityKw())) * 12.0));
+            device.setDeviceHealthPct(round2(device.getStateOfHealthPct()));
+            device.setConnectivityStatus("ONLINE");
             double lowThreshold = device.getRatedCapacityKw() * (properties.getThresholds().getLowSolarThresholdPct() / 100.0);
             DeviceOperatingState targetState = payload.powerGenerationKw() < lowThreshold
                     ? DeviceOperatingState.LOW_GENERATION
@@ -225,20 +234,50 @@ public class GridEvaluationService {
         } else if (device.getType() == DeviceType.HOME_BATTERY) {
             device.setBatteryPercentage(round2(Math.max(0.0, Math.min(100.0, payload.batteryPercentage()))));
             if (device.getBatteryState() == BatteryState.CHARGING) {
-                device.setCurrentConsumptionKw(round2(payload.powerConsumptionKw()));
+                double cons = round2(payload.powerConsumptionKw());
+                device.setCurrentConsumptionKw(cons);
                 device.setCurrentGenerationKw(0.0);
+                device.setVoltageV(424.0);
+                device.setCurrentA(round2(-(cons * 1000.0) / 424.0));
+                device.setTemperatureC(round2(Math.min(41.0, Math.max(28.5, device.getTemperatureC() + 0.15))));
             } else if (device.getBatteryState() == BatteryState.DISCHARGING) {
-                device.setCurrentGenerationKw(round2(payload.powerGenerationKw()));
+                double gen = round2(payload.powerGenerationKw());
+                device.setCurrentGenerationKw(gen);
                 device.setCurrentConsumptionKw(0.0);
+                device.setVoltageV(402.0);
+                device.setCurrentA(round2((gen * 1000.0) / 402.0));
+                device.setTemperatureC(round2(Math.min(44.0, Math.max(31.0, device.getTemperatureC() + 0.25))));
             } else {
                 device.setCurrentGenerationKw(0.0);
                 device.setCurrentConsumptionKw(0.0);
+                device.setVoltageV(410.0);
+                device.setCurrentA(0.0);
+                device.setTemperatureC(round2(Math.max(24.5, device.getTemperatureC() - 0.15)));
             }
+            device.setDeviceHealthPct(round2(device.getStateOfHealthPct()));
+            device.setConnectivityStatus("ONLINE");
         } else {
+            double cons = round2(payload.powerConsumptionKw());
             device.setCurrentGenerationKw(round2(payload.powerGenerationKw()));
-            device.setCurrentConsumptionKw(round2(payload.powerConsumptionKw()));
+            device.setCurrentConsumptionKw(cons);
+            device.setVoltageV(480.0);
+            device.setCurrentA(round2((cons * 1000.0) / 480.0));
+            device.setTemperatureC(round2(33.0 + Math.min(12.0, cons * 0.25)));
+            device.setDeviceHealthPct(round2(device.getStateOfHealthPct()));
+            device.setConnectivityStatus("ONLINE");
             device.setOperatingState(DeviceOperatingState.NORMAL);
         }
+
+        repository.addDeviceTelemetryPoint(device.getDeviceId(), new DeviceTelemetryPoint(
+                now,
+                TIME_LABEL_FMT.format(now),
+                device.getCurrentGenerationKw(),
+                device.getCurrentConsumptionKw(),
+                device.getBatteryPercentage(),
+                device.getTemperatureC(),
+                device.getVoltageV(),
+                device.getCurrentA()
+        ));
     }
 
     /**
@@ -457,6 +496,7 @@ public class GridEvaluationService {
             }
 
             computeRegionalRedistributions();
+            computeEnergyFlows();
 
             DashboardOverview overview = buildDashboardOverview();
             if (recordAnalyticsPoint) {
@@ -480,7 +520,10 @@ public class GridEvaluationService {
                         round2(batteryDischargingKw),
                         overview.chargingBatteries(),
                         overview.dischargingBatteries(),
-                        overview.overallGridStabilityPct()
+                        overview.overallGridStabilityPct(),
+                        overview.availableBatteryCapacityKwh(),
+                        overview.gridImportKw(),
+                        overview.gridExportKw()
                 ));
             }
 
@@ -489,6 +532,125 @@ public class GridEvaluationService {
         } finally {
             evaluating.set(false);
         }
+    }
+
+    private void computeEnergyFlows() {
+        List<EnergyFlowLink> flows = new ArrayList<>();
+        Instant now = Instant.now();
+
+        for (ZoneDefinition def : InMemoryGridRepository.ZONE_DEFINITIONS) {
+            List<MicrogridDevice> zoneDevices = repository.findAllDevicesSnapshot().stream()
+                    .filter(d -> d.getZoneId().equals(def.zoneId()))
+                    .toList();
+
+            MicrogridDevice hubMonitor = zoneDevices.stream()
+                    .filter(d -> d.getType() == DeviceType.GRID_MONITOR && d.getOperatingState() != DeviceOperatingState.FAULT)
+                    .findFirst()
+                    .orElse(null);
+            double hubLat = hubMonitor != null ? hubMonitor.getLatitude() : def.centerLat();
+            double hubLng = hubMonitor != null ? hubMonitor.getLongitude() : def.centerLng();
+            String hubId = hubMonitor != null ? hubMonitor.getDeviceId() : def.zoneId() + "-HUB";
+
+            List<MicrogridDevice> activeSolar = zoneDevices.stream()
+                    .filter(d -> d.getType() == DeviceType.SOLAR_PANEL
+                            && d.getOperatingState() != DeviceOperatingState.FAULT
+                            && d.getOperatingState() != DeviceOperatingState.OFFLINE
+                            && d.getCurrentGenerationKw() > 0.2)
+                    .toList();
+
+            if (!activeSolar.isEmpty()) {
+                MicrogridDevice leadSolar = activeSolar.getFirst();
+                double zoneSolarSum = round2(activeSolar.stream().mapToDouble(MicrogridDevice::getCurrentGenerationKw).sum());
+                flows.add(new EnergyFlowLink(
+                        "FLOW-S2G-" + def.zoneId(),
+                        "SOLAR_TO_GRID",
+                        leadSolar.getDeviceId(),
+                        def.zoneId() + " Solar Array Cluster",
+                        hubId,
+                        def.zoneId() + " Feeder Hub",
+                        leadSolar.getLatitude(),
+                        leadSolar.getLongitude(),
+                        hubLat,
+                        hubLng,
+                        zoneSolarSum,
+                        def.zoneId(),
+                        "Solar PV feed-in to zone distribution bus",
+                        now
+                ));
+            }
+
+            List<MicrogridDevice> chargingBats = zoneDevices.stream()
+                    .filter(d -> d.getType() == DeviceType.HOME_BATTERY && d.getBatteryState() == BatteryState.CHARGING)
+                    .limit(3)
+                    .toList();
+            for (int i = 0; i < chargingBats.size(); i++) {
+                MicrogridDevice bat = chargingBats.get(i);
+                MicrogridDevice src = activeSolar.isEmpty() ? null : activeSolar.get(i % activeSolar.size());
+                double sLat = src != null ? src.getLatitude() : def.centerLat();
+                double sLng = src != null ? src.getLongitude() : def.centerLng();
+                String sId = src != null ? src.getDeviceId() : def.zoneId() + "-SOLAR";
+                flows.add(new EnergyFlowLink(
+                        "FLOW-S2B-" + bat.getDeviceId(),
+                        "SOLAR_TO_BATTERY",
+                        sId,
+                        sId,
+                        bat.getDeviceId(),
+                        bat.getDeviceId(),
+                        sLat,
+                        sLng,
+                        bat.getLatitude(),
+                        bat.getLongitude(),
+                        round2(bat.getCurrentConsumptionKw()),
+                        def.zoneId(),
+                        "Solar surplus charging BESS storage",
+                        now
+                ));
+            }
+
+            List<MicrogridDevice> dischargingBats = zoneDevices.stream()
+                    .filter(d -> d.getType() == DeviceType.HOME_BATTERY && d.getBatteryState() == BatteryState.DISCHARGING)
+                    .limit(3)
+                    .toList();
+            for (MicrogridDevice bat : dischargingBats) {
+                flows.add(new EnergyFlowLink(
+                        "FLOW-B2G-" + bat.getDeviceId(),
+                        "BATTERY_TO_GRID",
+                        bat.getDeviceId(),
+                        bat.getDeviceId(),
+                        hubId,
+                        def.zoneId() + " Feeder Hub",
+                        bat.getLatitude(),
+                        bat.getLongitude(),
+                        hubLat,
+                        hubLng,
+                        round2(bat.getCurrentGenerationKw()),
+                        def.zoneId(),
+                        "BESS discharge supporting zone load",
+                        now
+                ));
+            }
+        }
+
+        for (PowerRedistribution r : repository.findActiveRedistributions()) {
+            flows.add(new EnergyFlowLink(
+                    "FLOW-IZ-" + r.id(),
+                    "INTER_ZONE",
+                    r.fromZoneId(),
+                    r.fromZoneName(),
+                    r.toZoneId(),
+                    r.toZoneName(),
+                    r.fromLat(),
+                    r.fromLng(),
+                    r.toLat(),
+                    r.toLng(),
+                    r.powerTransferredKw(),
+                    r.toZoneId(),
+                    r.reason(),
+                    r.timestamp()
+            ));
+        }
+
+        repository.replaceEnergyFlows(flows);
     }
 
     private void computeRegionalRedistributions() {
@@ -621,6 +783,8 @@ public class GridEvaluationService {
                 : (avgStability >= 70.0 ? "BALANCED" : (avgStability >= 50.0 ? "STRAINED" : "CRITICAL"));
 
         String banner = stormActive ? "STORM DETECTED – SOLAR GENERATION DROPPED" : null;
+        double gridImportKw = round2(Math.max(0.0, totalConsumption - totalGeneration));
+        double gridExportKw = round2(Math.max(0.0, totalGeneration - totalConsumption));
 
         return new DashboardOverview(
                 totalDevices,
@@ -642,6 +806,9 @@ public class GridEvaluationService {
                 simulationRunning,
                 zones,
                 repository.findActiveRedistributions(),
+                repository.findEnergyFlows(),
+                gridImportKw,
+                gridExportKw,
                 repository.findAlerts(true, 10),
                 repository.findRecentEvents(15),
                 Instant.now()
@@ -649,6 +816,10 @@ public class GridEvaluationService {
     }
 
     public EnergyAnalyticsResponse buildAnalytics() {
+        return buildAnalytics("1h");
+    }
+
+    public EnergyAnalyticsResponse buildAnalytics(String range) {
         List<ZoneStatus> zones = repository.findAllZoneStatuses();
         List<ZoneAnalytics> zoneStats = zones.stream()
                 .map(z -> new ZoneAnalytics(
@@ -667,16 +838,32 @@ public class GridEvaluationService {
         int fault = 0;
         double sumCharge = 0.0;
         int batteryCount = 0;
+        double totalChargingKw = 0.0;
+        double totalDischargingKw = 0.0;
+        double availableStoredKwh = 0.0;
+        double totalGen = 0.0;
+        double totalCons = 0.0;
         Map<String, List<Double>> zonePct = new LinkedHashMap<>();
 
         for (MicrogridDevice d : repository.findAllDevicesSnapshot()) {
-            if (d.getType() == DeviceType.HOME_BATTERY) {
+            if (d.getType() == DeviceType.SOLAR_PANEL && d.getOperatingState() != DeviceOperatingState.FAULT) {
+                totalGen += d.getCurrentGenerationKw();
+            } else if (d.getType() == DeviceType.GRID_MONITOR && d.getOperatingState() != DeviceOperatingState.FAULT) {
+                totalCons += d.getCurrentConsumptionKw();
+            } else if (d.getType() == DeviceType.HOME_BATTERY) {
                 batteryCount++;
                 sumCharge += d.getBatteryPercentage();
+                availableStoredKwh += d.getBatteryCapacityKwh() * (d.getBatteryPercentage() / 100.0);
                 zonePct.computeIfAbsent(d.getZoneId(), ignored -> new ArrayList<>()).add(d.getBatteryPercentage());
-                if (d.getBatteryState() == BatteryState.CHARGING) charging++;
-                else if (d.getBatteryState() == BatteryState.DISCHARGING) discharging++;
-                else if (d.getBatteryState() == BatteryState.IDLE) idle++;
+                if (d.getBatteryState() == BatteryState.CHARGING) {
+                    charging++;
+                    totalChargingKw += d.getCurrentConsumptionKw();
+                    totalCons += d.getCurrentConsumptionKw();
+                } else if (d.getBatteryState() == BatteryState.DISCHARGING) {
+                    discharging++;
+                    totalDischargingKw += d.getCurrentGenerationKw();
+                    totalGen += d.getCurrentGenerationKw();
+                } else if (d.getBatteryState() == BatteryState.IDLE) idle++;
                 else if (d.getBatteryState() == BatteryState.FAULT) fault++;
             }
         }
@@ -694,9 +881,15 @@ public class GridEvaluationService {
         );
 
         return new EnergyAnalyticsResponse(
-                repository.findAnalyticsHistory(),
+                repository.findAnalyticsHistory(range),
                 zoneStats,
                 batteryStats,
+                round2(Math.max(0.0, totalCons - totalGen)),
+                round2(Math.max(0.0, totalGen - totalCons)),
+                round2(totalChargingKw),
+                round2(totalDischargingKw),
+                round2(availableStoredKwh),
+                range == null ? "1h" : range,
                 Instant.now()
         );
     }

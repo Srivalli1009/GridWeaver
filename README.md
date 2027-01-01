@@ -33,8 +33,8 @@ It monitors simulated solar panels, home battery storage nodes, and electricity 
 
 ```text
 +-------------------------------------------------------------------------+
-|                    React + Vite Smart-City Dashboard                    |
-|  Overview | Live GIS Map | Batteries | Analytics | Events | Sim | Perf  |
+|                 React + Vite Smart-Grid Control Centre                  |
+| Overview | GIS Map | Devices | BESS | Energy | Events | Sim | Health    |
 +---------------------------+-----------------------+---------------------+
                             | REST (Axios)          ^ Live WebSocket
                             v                       | (/ws/grid)
@@ -52,7 +52,8 @@ It monitors simulated solar panels, home battery storage nodes, and electricity 
 |          v  @KafkaListener consumers                                    |
 |  [GridEvaluationService] <--> [BatteryStateMachineService]              |
 |    - Zone load & stability      - Spring State Machine (IDLE/CHARGING/  |
-|    - Regional redistribution      DISCHARGING/FAULT + threshold guards) |
+|    - Energy flows & balancing     DISCHARGING/FAULT + transition log)   |
+|    - Event Ack / Resolve        - Micrometer + Actuator health status   |
 +-------------------------------------------------------------------------+
 ```
 
@@ -196,17 +197,24 @@ python scripts/load_test.py --mode http --devices 2000 --workers 64
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/dashboard/overview` | Real-time KPIs, zones, active redistributions, alerts, and recent events |
+| `GET` | `/api/dashboard/overview` | Real-time KPIs, zones, energy flows, import/export, alerts, and recent events |
 | `GET` | `/api/devices` | All devices (`?type=SOLAR_PANEL\|HOME_BATTERY\|GRID_MONITOR&zoneId=ZONE-A`) |
+| `GET` | `/api/devices/{deviceId}/details` | Device electrical telemetry history, health, and recent events |
 | `POST` | `/api/devices/register` | Register an IoT device via Virtual Thread ingestion |
-| `PATCH` | `/api/devices/{deviceId}/status` | Update device operating state & connection status |
-| `GET` | `/api/batteries` | Retrieve all home batteries |
+| `PATCH` | `/api/devices/{deviceId}/status` | Update device operating state (including `OFFLINE`) & connection status |
+| `GET` | `/api/batteries` | Retrieve all BESS batteries |
+| `GET` | `/api/batteries/{batteryId}/details` | BESS SOC/temperature history & Spring State Machine transition timeline |
 | `POST` | `/api/batteries/{batteryId}/transition` | Trigger Spring State Machine event (`START_CHARGING`, `START_DISCHARGING`, `STOP_CHARGING`, `STOP_DISCHARGING`, `DEVICE_FAILURE`, `RECOVER_DEVICE`) |
-| `GET` | `/api/events` | Event log (`?limit=150`) |
-| `GET` | `/api/analytics` | Time-series solar, consumption, battery, and zone analytics |
+| `GET` | `/api/events` | Chronological event timeline (`?limit=200`) |
+| `GET` | `/api/events/summary` | Summary counts (total, active alerts, critical, unacknowledged, resolved) |
+| `POST` | `/api/events/{eventId}/acknowledge` | Acknowledge an event without marking it resolved |
+| `POST` | `/api/events/{eventId}/resolve` | Resolve an event |
+| `GET` | `/api/events/export` | Export events to CSV |
+| `GET` | `/api/analytics?range=15m\|1h\|24h\|7d` | Time-windowed solar, consumption, battery, import/export, and zone analytics |
 | `GET` | `/api/metrics/performance` | Virtual threads, Kafka counters, latency, throughput, and JVM memory |
+| `GET` | `/api/health/system` | Actuator, Micrometer, Kafka producer/consumer, and WebSocket health status |
 | `GET/PUT` | `/api/config/thresholds` | View or update battery/demand thresholds |
 | `POST` | `/api/telemetry/ingest` | Ingest a single validated telemetry payload |
 | `POST` | `/api/telemetry/ingest-batch` | Ingest a concurrent batch of telemetry payloads |
 | `POST` | `/api/simulation/start \| stop \| storm \| demand \| restore \| failure \| stress-test` | Simulation Control Center actions |
-| `WS` | `/ws/grid` | Real-time WebSocket stream (`DASHBOARD_UPDATE`, `DEVICE_UPDATE`, `EVENT`, `ALERT`, `METRICS_UPDATE`) |
+| `WS` | `/ws/grid` | Real-time WebSocket stream (`DASHBOARD_UPDATE`, `DEVICE_UPDATE`, `EVENT`, `EVENT_UPDATED`, `ALERT`, `METRICS_UPDATE`) |

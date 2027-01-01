@@ -3,8 +3,10 @@ package com.gridweaver.service;
 import com.gridweaver.model.ApiRequests.BatteryTransitionResult;
 import com.gridweaver.model.BatteryEvent;
 import com.gridweaver.model.BatteryState;
+import com.gridweaver.model.BatteryTransitionRecord;
 import com.gridweaver.model.DeviceOperatingState;
 import com.gridweaver.model.DeviceType;
+import com.gridweaver.model.EventCategory;
 import com.gridweaver.model.EventSeverity;
 import com.gridweaver.model.GridEvent;
 import com.gridweaver.model.MicrogridDevice;
@@ -26,7 +28,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Executes validated battery state transitions through Spring State Machine and broadcasts changes.
+ * Executes validated battery state transitions through Spring State Machine,
+ * records chronological transition history, and broadcasts changes via Kafka & WebSocket.
  */
 @Service
 public class BatteryStateMachineService {
@@ -93,6 +96,10 @@ public class BatteryStateMachineService {
                     && result.getResultType() == StateMachineEventResult.ResultType.ACCEPTED
                     && newState != previousState;
 
+            boolean automatic = "GridEvaluationService".equals(source)
+                    || "KafkaTelemetryProcessor".equals(source)
+                    || "SimulationControlCenter".equals(source);
+
             Instant now = Instant.now();
             if (accepted) {
                 applyBatteryStateEffects(device, newState, reason, now);
@@ -104,23 +111,52 @@ public class BatteryStateMachineService {
                 EventSeverity severity = switch (newState) {
                     case FAULT -> EventSeverity.CRITICAL;
                     case DISCHARGING -> EventSeverity.WARNING;
-                    case CHARGING, IDLE -> EventSeverity.INFO;
+                    case CHARGING -> EventSeverity.INFO;
+                    case IDLE -> previousState == BatteryState.FAULT ? EventSeverity.SUCCESS : EventSeverity.INFO;
+                };
+
+                String title = switch (newState) {
+                    case FAULT -> "BATTERY FAULT DETECTED";
+                    case DISCHARGING -> "BATTERY ACTIVATED";
+                    case CHARGING -> "BATTERY CHARGING";
+                    case IDLE -> previousState == BatteryState.FAULT ? "FAULT RESET COMPLETE" : "BATTERY STANDBY";
                 };
 
                 GridEvent gridEvent = new GridEvent(
                         "EVT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(),
                         now,
+                        title,
                         batteryId,
                         device.getZoneId(),
                         "BATTERY_" + event.name(),
+                        EventCategory.BATTERY,
                         previousState.name(),
                         newState.name(),
                         desc,
                         severity,
                         source,
-                        device.isSimulated()
+                        device.isSimulated(),
+                        false,
+                        null,
+                        null,
+                        false,
+                        null,
+                        null
                 );
                 repository.addEvent(gridEvent);
+
+                repository.addBatteryTransition(new BatteryTransitionRecord(
+                        "TRN-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(),
+                        batteryId,
+                        previousState.name(),
+                        newState.name(),
+                        event.name(),
+                        now,
+                        desc,
+                        automatic,
+                        true,
+                        source
+                ));
 
                 BatteryTransitionResult transitionResult = new BatteryTransitionResult(
                         batteryId,
@@ -145,6 +181,19 @@ public class BatteryStateMachineService {
             log.debug("Rejected transition for {}: {}", batteryId, rejectReason);
 
             if (recordRejectedEvent) {
+                repository.addBatteryTransition(new BatteryTransitionRecord(
+                        "TRN-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(),
+                        batteryId,
+                        previousState.name(),
+                        previousState.name(),
+                        event.name(),
+                        now,
+                        rejectReason,
+                        automatic,
+                        false,
+                        source
+                ));
+
                 GridEvent rejectedEvent = new GridEvent(
                         "EVT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(),
                         now,
@@ -181,26 +230,51 @@ public class BatteryStateMachineService {
         switch (newState) {
             case CHARGING -> {
                 device.setOperatingState(DeviceOperatingState.CHARGING);
+                double chargeKw = round2(device.getRatedCapacityKw() * 0.85);
                 device.setCurrentGenerationKw(0.0);
-                device.setCurrentConsumptionKw(round2(device.getRatedCapacityKw() * 0.85));
+                device.setCurrentConsumptionKw(chargeKw);
+                device.setVoltageV(424.0);
+                device.setCurrentA(round2(-(chargeKw * 1000.0) / 424.0));
+                device.setTemperatureC(round2(Math.max(device.getTemperatureC(), 30.5)));
+                device.setConnectivityStatus("ONLINE");
+                device.setConnectionActive(true);
+                device.setDeviceHealthPct(round2(device.getStateOfHealthPct()));
                 device.setFaultReason(null);
             }
             case DISCHARGING -> {
                 device.setOperatingState(DeviceOperatingState.DISCHARGING);
-                device.setCurrentGenerationKw(round2(device.getRatedCapacityKw() * 0.92));
+                double dischargeKw = round2(device.getRatedCapacityKw() * 0.92);
+                device.setCurrentGenerationKw(dischargeKw);
                 device.setCurrentConsumptionKw(0.0);
+                device.setVoltageV(402.0);
+                device.setCurrentA(round2((dischargeKw * 1000.0) / 402.0));
+                device.setTemperatureC(round2(Math.max(device.getTemperatureC(), 33.5)));
+                device.setConnectivityStatus("ONLINE");
+                device.setConnectionActive(true);
+                device.setDeviceHealthPct(round2(device.getStateOfHealthPct()));
                 device.setFaultReason(null);
             }
             case IDLE -> {
                 device.setOperatingState(DeviceOperatingState.IDLE);
                 device.setCurrentGenerationKw(0.0);
                 device.setCurrentConsumptionKw(0.0);
+                device.setVoltageV(410.0);
+                device.setCurrentA(0.0);
+                device.setTemperatureC(26.5);
+                device.setConnectivityStatus("ONLINE");
+                device.setConnectionActive(true);
+                device.setDeviceHealthPct(round2(device.getStateOfHealthPct()));
                 device.setFaultReason(null);
             }
             case FAULT -> {
                 device.setOperatingState(DeviceOperatingState.FAULT);
                 device.setCurrentGenerationKw(0.0);
                 device.setCurrentConsumptionKw(0.0);
+                device.setVoltageV(0.0);
+                device.setCurrentA(0.0);
+                device.setTemperatureC(52.4);
+                device.setDeviceHealthPct(38.0);
+                device.setConnectivityStatus("DEGRADED");
                 device.setFaultReason(reason != null && !reason.isBlank() ? reason : "Inverter protection trip");
             }
         }

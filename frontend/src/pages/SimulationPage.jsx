@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   CloudLightning,
   Cpu,
   Flame,
   Play,
   RotateCcw,
-  Save,
   ShieldAlert,
   Square,
   Zap,
@@ -18,20 +18,13 @@ export default function SimulationPage({
   simulationStatus,
   overview,
   performance,
+  events = [],
   onActionComplete,
 }) {
   const [busyAction, setBusyAction] = useState(null);
   const [message, setMessage] = useState(null);
   const [stressCount, setStressCount] = useState(10000);
   const [stressMsgs, setStressMsgs] = useState(1);
-  const [thresholds, setThresholds] = useState(null);
-
-  useEffect(() => {
-    gridApi
-      .getThresholds()
-      .then((data) => setThresholds(data))
-      .catch(() => {});
-  }, []);
 
   async function invoke(name, fn) {
     setBusyAction(name);
@@ -50,61 +43,54 @@ export default function SimulationPage({
     }
   }
 
-  async function saveThresholds(e) {
-    e.preventDefault();
-    if (!thresholds) return;
-    setBusyAction('thresholds');
-    try {
-      const updated = await gridApi.updateThresholds(thresholds);
-      setThresholds(updated);
-      setMessage({ ok: true, text: 'Updated grid evaluation thresholds dynamically.' });
-      await onActionComplete?.();
-    } catch (err) {
-      setMessage({ ok: false, text: extractErrorMessage(err) });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
   const affectedSolar = simulationStatus?.affectedSolarNodes || [];
   const activatedBatteries = simulationStatus?.activatedBatteryNodes || [];
+  const recentSimEvents = (events || []).slice(0, 12);
 
   return (
     <div className="space-y-6">
-      {/* Simulation Disclaimer & Live Status */}
+      {/* Simulation Header & Real-Time Counters */}
       <div className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h3 className="text-base font-semibold text-white">
-              Microgrid Scenario & Telemetry Control
+              Advanced Simulation Control Centre
             </h3>
             <StatusBadge
               value={simulationStatus?.running ? 'NORMAL' : 'IDLE'}
               className="uppercase"
             />
             <StatusBadge value={simulationStatus?.scenario || 'NORMAL'} />
+            <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] font-mono text-amber-300">
+              SIMULATED TELEMETRY STREAM
+            </span>
           </div>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-slate-300">
             {simulationStatus?.statusMessage ||
-              'Simulated IoT devices publish telemetry through Java 21 Virtual Threads and Apache Kafka.'}
-          </p>
-          <p className="text-[11px] font-mono text-amber-300/80">
-            Note: Telemetry values below represent simulated IoT device streams (not live physical hardware meters).
+              'Simulated IoT nodes publish telemetry through Java 21 Virtual Threads and Apache Kafka.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-6 text-right">
+        <div className="flex flex-wrap items-center gap-6 text-right">
           <div>
-            <p className="text-[11px] uppercase tracking-wider text-slate-400">
-              Simulated Nodes
+            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+              Affected Devices
             </p>
-            <p className="text-xl font-bold font-mono text-white tabular-nums">
-              {simulationStatus?.totalDevices ?? overview?.totalIoTDevices ?? 0}
+            <p className="text-xl font-bold font-mono text-yellow-300 tabular-nums">
+              {affectedSolar.length + (overview?.faultyDevices ?? 0)}
             </p>
           </div>
           <div>
-            <p className="text-[11px] uppercase tracking-wider text-slate-400">
-              Processed Events
+            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+              Batteries Activated
+            </p>
+            <p className="text-xl font-bold font-mono text-orange-400 tabular-nums">
+              {activatedBatteries.length || overview?.dischargingBatteries || 0}
+            </p>
+          </div>
+          <div>
+            <p className="text-[10px] uppercase tracking-wider text-slate-400">
+              Events Processed
             </p>
             <p className="text-xl font-bold font-mono text-cyan-400 tabular-nums">
               {(simulationStatus?.processedEvents ?? performance?.totalEventsProcessed ?? 0).toLocaleString()}
@@ -125,7 +111,7 @@ export default function SimulationPage({
         </div>
       )}
 
-      {/* 6 Required Control Buttons */}
+      {/* 6 Required Simulation Control Buttons */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <button
           disabled={!!busyAction}
@@ -154,7 +140,7 @@ export default function SimulationPage({
           <div>
             <p className="text-sm font-semibold text-white">Stop Simulation</p>
             <p className="text-xs text-slate-400">
-              Pause background telemetry generation ticks
+              Pause background telemetry ticks
             </p>
           </div>
         </button>
@@ -170,7 +156,7 @@ export default function SimulationPage({
           <div>
             <p className="text-sm font-semibold text-white">Trigger Storm</p>
             <p className="text-xs text-red-200/80">
-              Drop solar output, stream Kafka burst, activate discharging batteries
+              Drop solar generation, stream Kafka events & activate BESS discharge
             </p>
           </div>
         </button>
@@ -202,7 +188,7 @@ export default function SimulationPage({
           <div>
             <p className="text-sm font-semibold text-white">Restore Normal Conditions</p>
             <p className="text-xs text-slate-400">
-              Recover solar irradiance, balance load, and reset faulted nodes
+              Recover solar irradiance, balance demand & reset faulted nodes
             </p>
           </div>
         </button>
@@ -279,8 +265,41 @@ export default function SimulationPage({
         </div>
       )}
 
-      {/* High-Concurrency Virtual Thread Load Tester + Threshold Config */}
+      {/* Real-Time Simulation Activity Panel + Virtual Thread Load Tester */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Real-Time Simulation Activity Feed */}
+        <div className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-cyan-400" />
+              <h4 className="text-sm font-semibold text-white">
+                Real-Time Simulation Activity
+              </h4>
+            </div>
+            <span className="text-[11px] font-mono text-slate-400">
+              Kafka + State Machine Stream
+            </span>
+          </div>
+
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+            {recentSimEvents.map((evt) => (
+              <div
+                key={evt.id}
+                className="bg-[#0a101d] border border-[#1e2b45] rounded-lg px-3 py-2.5 text-xs space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-cyan-300 font-semibold">
+                    {new Date(evt.timestamp).toLocaleTimeString()} · {evt.title}
+                  </span>
+                  <StatusBadge value={evt.severity} />
+                </div>
+                <p className="text-slate-300">{evt.description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* High-Concurrency Virtual Thread Load Tester */}
         <div className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Cpu className="w-4 h-4 text-purple-400" />
@@ -289,8 +308,9 @@ export default function SimulationPage({
             </h4>
           </div>
           <p className="text-xs text-slate-400">
-            Spawn thousands of concurrent Project Loom virtual-thread device connections
-            streaming telemetry through Apache Kafka with built-in backpressure for local hardware.
+            Launch 10,000 to 50,000+ concurrent Project Loom virtual-thread device
+            connections publishing telemetry into Apache Kafka with bounded local
+            backpressure.
           </p>
 
           <div className="flex flex-wrap gap-2">
@@ -334,7 +354,7 @@ export default function SimulationPage({
             </label>
           </div>
 
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-3 pt-1">
             <button
               disabled={!!busyAction || performance?.stressTestRunning}
               onClick={() =>
@@ -356,127 +376,6 @@ export default function SimulationPage({
             )}
           </div>
         </div>
-
-        {/* Configurable State Machine Thresholds */}
-        <form
-          onSubmit={saveThresholds}
-          className="bg-[#0d1424] border border-[#1e2b45] rounded-xl p-5 space-y-4"
-        >
-          <h4 className="text-sm font-semibold text-white">
-            Configurable State Machine Thresholds
-          </h4>
-          {thresholds ? (
-            <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <label className="space-y-1">
-                  <span className="text-slate-400 block">
-                    Demand Discharge Threshold (%)
-                  </span>
-                  <input
-                    type="number"
-                    step="1"
-                    min="10"
-                    max="100"
-                    value={thresholds.demandDischargeThresholdPct}
-                    onChange={(e) =>
-                      setThresholds({
-                        ...thresholds,
-                        demandDischargeThresholdPct: Number(e.target.value),
-                      })
-                    }
-                    className="w-full bg-[#0a101d] border border-[#1e2b45] rounded-lg px-3 py-2 font-mono text-white"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 block">
-                    Solar Surplus Charge Ratio (%)
-                  </span>
-                  <input
-                    type="number"
-                    step="1"
-                    min="100"
-                    max="200"
-                    value={thresholds.solarSurplusThresholdPct}
-                    onChange={(e) =>
-                      setThresholds({
-                        ...thresholds,
-                        solarSurplusThresholdPct: Number(e.target.value),
-                      })
-                    }
-                    className="w-full bg-[#0a101d] border border-[#1e2b45] rounded-lg px-3 py-2 font-mono text-white"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 block">
-                    Battery Max Charge Cutoff (%)
-                  </span>
-                  <input
-                    type="number"
-                    step="1"
-                    min="50"
-                    max="100"
-                    value={thresholds.batteryMaxChargePct}
-                    onChange={(e) =>
-                      setThresholds({
-                        ...thresholds,
-                        batteryMaxChargePct: Number(e.target.value),
-                      })
-                    }
-                    className="w-full bg-[#0a101d] border border-[#1e2b45] rounded-lg px-3 py-2 font-mono text-white"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400 block">
-                    Battery Min Reserve Floor (%)
-                  </span>
-                  <input
-                    type="number"
-                    step="1"
-                    min="1"
-                    max="50"
-                    value={thresholds.batteryMinReservePct}
-                    onChange={(e) =>
-                      setThresholds({
-                        ...thresholds,
-                        batteryMinReservePct: Number(e.target.value),
-                      })
-                    }
-                    className="w-full bg-[#0a101d] border border-[#1e2b45] rounded-lg px-3 py-2 font-mono text-white"
-                  />
-                </label>
-                <label className="space-y-1 sm:col-span-2">
-                  <span className="text-slate-400 block">
-                    Low Solar Warning Threshold (% of Rated Capacity)
-                  </span>
-                  <input
-                    type="number"
-                    step="1"
-                    min="5"
-                    max="80"
-                    value={thresholds.lowSolarThresholdPct}
-                    onChange={(e) =>
-                      setThresholds({
-                        ...thresholds,
-                        lowSolarThresholdPct: Number(e.target.value),
-                      })
-                    }
-                    className="w-full bg-[#0a101d] border border-[#1e2b45] rounded-lg px-3 py-2 font-mono text-white"
-                  />
-                </label>
-              </div>
-              <button
-                type="submit"
-                disabled={!!busyAction}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white transition-colors disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                Apply Thresholds
-              </button>
-            </>
-          ) : (
-            <p className="text-xs text-slate-400">Loading thresholds...</p>
-          )}
-        </form>
       </div>
     </div>
   );

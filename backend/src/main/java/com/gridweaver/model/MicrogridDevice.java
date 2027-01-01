@@ -3,7 +3,7 @@ package com.gridweaver.model;
 import java.time.Instant;
 
 /**
- * Thread-safe representation of an IoT microgrid device (solar panel, home battery, or grid monitor).
+ * Thread-safe representation of an IoT microgrid device with BESS & electrical telemetry.
  */
 public class MicrogridDevice {
     private String deviceId;
@@ -18,6 +18,12 @@ public class MicrogridDevice {
     private volatile double currentGenerationKw;
     private volatile double currentConsumptionKw;
     private volatile double batteryPercentage;
+    private volatile double stateOfHealthPct = 97.5;
+    private volatile double temperatureC = 28.0;
+    private volatile double voltageV = 400.0;
+    private volatile double currentA = 0.0;
+    private volatile double deviceHealthPct = 98.0;
+    private volatile String connectivityStatus = "ONLINE";
     private volatile DeviceOperatingState operatingState;
     private volatile BatteryState batteryState;
     private volatile String faultReason;
@@ -66,10 +72,12 @@ public class MicrogridDevice {
         this.lastUpdated = lastUpdated;
         this.connectionActive = connectionActive;
         this.simulated = simulated;
+        this.connectivityStatus = connectionActive ? "ONLINE" : "OFFLINE";
+        this.voltageV = type == DeviceType.HOME_BATTERY ? 412.0 : (type == DeviceType.SOLAR_PANEL ? 380.0 : 480.0);
     }
 
     public MicrogridDevice copy() {
-        return new MicrogridDevice(
+        MicrogridDevice copy = new MicrogridDevice(
                 deviceId,
                 name,
                 type,
@@ -89,6 +97,13 @@ public class MicrogridDevice {
                 connectionActive,
                 simulated
         );
+        copy.setStateOfHealthPct(stateOfHealthPct);
+        copy.setTemperatureC(temperatureC);
+        copy.setVoltageV(voltageV);
+        copy.setCurrentA(currentA);
+        copy.setDeviceHealthPct(deviceHealthPct);
+        copy.setConnectivityStatus(connectivityStatus);
+        return copy;
     }
 
     public String getDeviceId() { return deviceId; }
@@ -127,6 +142,24 @@ public class MicrogridDevice {
     public double getBatteryPercentage() { return batteryPercentage; }
     public void setBatteryPercentage(double batteryPercentage) { this.batteryPercentage = batteryPercentage; }
 
+    public double getStateOfHealthPct() { return stateOfHealthPct; }
+    public void setStateOfHealthPct(double stateOfHealthPct) { this.stateOfHealthPct = stateOfHealthPct; }
+
+    public double getTemperatureC() { return temperatureC; }
+    public void setTemperatureC(double temperatureC) { this.temperatureC = temperatureC; }
+
+    public double getVoltageV() { return voltageV; }
+    public void setVoltageV(double voltageV) { this.voltageV = voltageV; }
+
+    public double getCurrentA() { return currentA; }
+    public void setCurrentA(double currentA) { this.currentA = currentA; }
+
+    public double getDeviceHealthPct() { return deviceHealthPct; }
+    public void setDeviceHealthPct(double deviceHealthPct) { this.deviceHealthPct = deviceHealthPct; }
+
+    public String getConnectivityStatus() { return connectivityStatus; }
+    public void setConnectivityStatus(String connectivityStatus) { this.connectivityStatus = connectivityStatus; }
+
     public DeviceOperatingState getOperatingState() { return operatingState; }
     public void setOperatingState(DeviceOperatingState operatingState) { this.operatingState = operatingState; }
 
@@ -140,7 +173,10 @@ public class MicrogridDevice {
     public void setLastUpdated(Instant lastUpdated) { this.lastUpdated = lastUpdated; }
 
     public boolean isConnectionActive() { return connectionActive; }
-    public void setConnectionActive(boolean connectionActive) { this.connectionActive = connectionActive; }
+    public void setConnectionActive(boolean connectionActive) {
+        this.connectionActive = connectionActive;
+        this.connectivityStatus = connectionActive ? "ONLINE" : "OFFLINE";
+    }
 
     public boolean isSimulated() { return simulated; }
     public void setSimulated(boolean simulated) { this.simulated = simulated; }

@@ -20,21 +20,37 @@ export function extractErrorMessage(err) {
 export const gridApi = {
   getOverview: () => api.get('/api/dashboard/overview').then((r) => r.data),
   getDevices: (params = {}) => api.get('/api/devices', { params }).then((r) => r.data),
+  getDeviceDetails: (deviceId) =>
+    api.get(`/api/devices/${encodeURIComponent(deviceId)}/details`).then((r) => r.data),
   registerDevice: (payload) => api.post('/api/devices/register', payload).then((r) => r.data),
   updateDeviceStatus: (deviceId, payload) =>
     api.patch(`/api/devices/${encodeURIComponent(deviceId)}/status`, payload).then((r) => r.data),
   getBatteries: (zoneId) =>
     api.get('/api/batteries', { params: zoneId ? { zoneId } : {} }).then((r) => r.data),
+  getBatteryDetails: (batteryId) =>
+    api.get(`/api/batteries/${encodeURIComponent(batteryId)}/details`).then((r) => r.data),
   transitionBattery: (batteryId, event, reason) =>
     api
       .post(`/api/batteries/${encodeURIComponent(batteryId)}/transition`, { event, reason })
       .then((r) => r.data),
   getZones: () => api.get('/api/zones').then((r) => r.data),
-  getEvents: (limit = 150) => api.get('/api/events', { params: { limit } }).then((r) => r.data),
+  getEvents: (limit = 200) => api.get('/api/events', { params: { limit } }).then((r) => r.data),
+  getEventSummary: () => api.get('/api/events/summary').then((r) => r.data),
+  acknowledgeEvent: (eventId, operator = 'GridOperator') =>
+    api
+      .post(`/api/events/${encodeURIComponent(eventId)}/acknowledge`, null, { params: { operator } })
+      .then((r) => r.data),
+  resolveEvent: (eventId, operator = 'GridOperator') =>
+    api
+      .post(`/api/events/${encodeURIComponent(eventId)}/resolve`, null, { params: { operator } })
+      .then((r) => r.data),
+  getEventsExportUrl: (limit = 500) => `${API_BASE}/api/events/export?limit=${limit}`,
   getAlerts: (activeOnly = false) =>
     api.get('/api/alerts', { params: { activeOnly } }).then((r) => r.data),
-  getAnalytics: () => api.get('/api/analytics').then((r) => r.data),
+  getAnalytics: (range = '1h') =>
+    api.get('/api/analytics', { params: { range } }).then((r) => r.data),
   getPerformanceMetrics: () => api.get('/api/metrics/performance').then((r) => r.data),
+  getSystemHealth: () => api.get('/api/health/system').then((r) => r.data),
   getThresholds: () => api.get('/api/config/thresholds').then((r) => r.data),
   updateThresholds: (payload) => api.put('/api/config/thresholds', payload).then((r) => r.data),
   getSimulationStatus: () => api.get('/api/simulation/status').then((r) => r.data),

@@ -24,7 +24,6 @@ import java.util.concurrent.ExecutorService;
 
 /**
  * Virtual Thread IoT Ingestion Layer powered by Java 21 Project Loom virtual threads.
- * Every incoming telemetry message, batch, device registration, or status update runs on an actual virtual thread.
  */
 @Service
 public class VirtualThreadIngestionService {
@@ -138,7 +137,7 @@ public class VirtualThreadIngestionService {
                         "NONE",
                         opState.name(),
                         "Registered " + device.getType() + " in " + device.getZoneId() + " via Virtual Thread",
-                        EventSeverity.INFO,
+                        EventSeverity.SUCCESS,
                         "VirtualThreadIngestionService",
                         device.isSimulated()
                 );
@@ -173,21 +172,43 @@ public class VirtualThreadIngestionService {
                 DeviceOperatingState prev = device.getOperatingState();
                 Instant now = Instant.now();
                 device.setOperatingState(request.operatingState());
-                device.setConnectionActive(request.connectionActive());
+                device.setConnectionActive(request.connectionActive() && request.operatingState() != DeviceOperatingState.OFFLINE);
                 device.setLastUpdated(now);
 
                 if (request.operatingState() == DeviceOperatingState.FAULT) {
                     device.setCurrentGenerationKw(0.0);
+                    device.setCurrentConsumptionKw(0.0);
+                    device.setCurrentA(0.0);
+                    device.setDeviceHealthPct(35.0);
+                    device.setConnectivityStatus("DEGRADED");
                     device.setFaultReason(request.reason() != null ? request.reason() : "Manual fault status update");
                     if (device.getType() == DeviceType.HOME_BATTERY) {
                         device.setBatteryState(BatteryState.FAULT);
                     }
-                } else if (prev == DeviceOperatingState.FAULT) {
+                } else if (request.operatingState() == DeviceOperatingState.OFFLINE) {
+                    device.setCurrentGenerationKw(0.0);
+                    device.setCurrentConsumptionKw(0.0);
+                    device.setCurrentA(0.0);
+                    device.setConnectivityStatus("OFFLINE");
+                    device.setConnectionActive(false);
+                    device.setFaultReason(request.reason() != null ? request.reason() : "Device offline / unreachable");
+                } else if (prev == DeviceOperatingState.FAULT || prev == DeviceOperatingState.OFFLINE) {
                     device.setFaultReason(null);
+                    device.setDeviceHealthPct(device.getStateOfHealthPct());
+                    device.setConnectivityStatus("ONLINE");
+                    device.setConnectionActive(true);
                     if (device.getType() == DeviceType.HOME_BATTERY) {
                         device.setBatteryState(BatteryState.IDLE);
                     }
                 }
+
+                EventSeverity severity = switch (request.operatingState()) {
+                    case FAULT -> EventSeverity.CRITICAL;
+                    case OFFLINE, LOW_GENERATION -> EventSeverity.WARNING;
+                    case NORMAL, IDLE -> (prev == DeviceOperatingState.FAULT || prev == DeviceOperatingState.OFFLINE)
+                            ? EventSeverity.SUCCESS : EventSeverity.INFO;
+                    default -> EventSeverity.INFO;
+                };
 
                 GridEvent event = new GridEvent(
                         "EVT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(),
@@ -198,7 +219,7 @@ public class VirtualThreadIngestionService {
                         prev.name(),
                         request.operatingState().name(),
                         request.reason() != null ? request.reason() : "Device status updated via ingestion layer",
-                        request.operatingState() == DeviceOperatingState.FAULT ? EventSeverity.CRITICAL : EventSeverity.INFO,
+                        severity,
                         "VirtualThreadIngestionService",
                         device.isSimulated()
                 );
@@ -208,7 +229,7 @@ public class VirtualThreadIngestionService {
                         "deviceId", deviceId,
                         "previousState", prev.name(),
                         "newState", request.operatingState().name(),
-                        "connectionActive", request.connectionActive(),
+                        "connectionActive", device.isConnectionActive(),
                         "timestamp", now.toString()
                 ));
 

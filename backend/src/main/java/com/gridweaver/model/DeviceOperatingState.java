@@ -6,5 +6,6 @@ public enum DeviceOperatingState {
     CHARGING,
     DISCHARGING,
     IDLE,
-    FAULT
+    FAULT,
+    OFFLINE
 }

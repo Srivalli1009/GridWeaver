@@ -5,6 +5,7 @@ import com.gridweaver.model.ApiRequests.SimulationStatusResponse;
 import com.gridweaver.model.BatteryEvent;
 import com.gridweaver.model.BatteryState;
 import com.gridweaver.model.DeviceOperatingState;
+import com.gridweaver.model.DeviceTelemetryPoint;
 import com.gridweaver.model.DeviceType;
 import com.gridweaver.model.EventSeverity;
 import com.gridweaver.model.GridEvent;
@@ -21,6 +22,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -37,6 +40,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class IoTSimulatorService {
 
     private static final Logger log = LoggerFactory.getLogger(IoTSimulatorService.class);
+    private static final DateTimeFormatter TIME_LABEL_FMT = DateTimeFormatter.ofPattern("HH:mm:ss")
+            .withZone(ZoneId.systemDefault());
 
     private final InMemoryGridRepository repository;
     private final VirtualThreadIngestionService ingestionService;
@@ -85,7 +90,7 @@ public class IoTSimulatorService {
             double genKw = round2(ratedKw * (0.72 + random.nextDouble() * 0.22));
             String id = String.format("SOLAR-%03d", i);
 
-            repository.saveDevice(new MicrogridDevice(
+            MicrogridDevice solarDevice = new MicrogridDevice(
                     id,
                     "Solar Array " + i,
                     DeviceType.SOLAR_PANEL,
@@ -104,7 +109,14 @@ public class IoTSimulatorService {
                     now,
                     true,
                     true
-            ));
+            );
+            solarDevice.setStateOfHealthPct(round2(95.5 + random.nextDouble() * 4.2));
+            solarDevice.setDeviceHealthPct(solarDevice.getStateOfHealthPct());
+            solarDevice.setTemperatureC(round2(33.0 + random.nextDouble() * 7.0));
+            solarDevice.setVoltageV(382.0);
+            solarDevice.setCurrentA(round2((genKw * 1000.0) / 382.0));
+            repository.saveDevice(solarDevice);
+            seedDeviceHistory(solarDevice, now);
         }
 
         for (int i = 1; i <= batteryCount; i++) {
@@ -119,8 +131,9 @@ public class IoTSimulatorService {
                     ? DeviceOperatingState.CHARGING
                     : DeviceOperatingState.IDLE;
             String id = String.format("BAT-%03d", i);
+            double chargeKw = initialState == BatteryState.CHARGING ? round2(ratedKw * 0.75) : 0.0;
 
-            repository.saveDevice(new MicrogridDevice(
+            MicrogridDevice batDevice = new MicrogridDevice(
                     id,
                     "Home Battery " + i,
                     DeviceType.HOME_BATTERY,
@@ -131,7 +144,7 @@ public class IoTSimulatorService {
                     ratedKw,
                     capacityKwh,
                     0.0,
-                    initialState == BatteryState.CHARGING ? round2(ratedKw * 0.75) : 0.0,
+                    chargeKw,
                     pct,
                     opState,
                     initialState,
@@ -139,7 +152,14 @@ public class IoTSimulatorService {
                     now,
                     true,
                     true
-            ));
+            );
+            batDevice.setStateOfHealthPct(round2(94.0 + random.nextDouble() * 5.6));
+            batDevice.setDeviceHealthPct(batDevice.getStateOfHealthPct());
+            batDevice.setTemperatureC(round2(initialState == BatteryState.CHARGING ? 30.2 + random.nextDouble() * 2.5 : 26.2 + random.nextDouble() * 1.8));
+            batDevice.setVoltageV(initialState == BatteryState.CHARGING ? 424.0 : 410.0);
+            batDevice.setCurrentA(initialState == BatteryState.CHARGING ? round2(-(chargeKw * 1000.0) / 424.0) : 0.0);
+            repository.saveDevice(batDevice);
+            seedDeviceHistory(batDevice, now);
         }
 
         for (int i = 1; i <= monitorCount; i++) {
@@ -152,7 +172,7 @@ public class IoTSimulatorService {
             double demandKw = round2(ratedKw * (baseMultiplier + random.nextDouble() * 0.12));
             String id = String.format("MON-%03d", i);
 
-            repository.saveDevice(new MicrogridDevice(
+            MicrogridDevice monDevice = new MicrogridDevice(
                     id,
                     "Grid Feeder Monitor " + i,
                     DeviceType.GRID_MONITOR,
@@ -171,7 +191,14 @@ public class IoTSimulatorService {
                     now,
                     true,
                     true
-            ));
+            );
+            monDevice.setStateOfHealthPct(round2(98.0 + random.nextDouble() * 1.8));
+            monDevice.setDeviceHealthPct(monDevice.getStateOfHealthPct());
+            monDevice.setTemperatureC(round2(34.0 + random.nextDouble() * 4.0));
+            monDevice.setVoltageV(480.0);
+            monDevice.setCurrentA(round2((demandKw * 1000.0) / 480.0));
+            repository.saveDevice(monDevice);
+            seedDeviceHistory(monDevice, now);
         }
 
         metricsService.setActiveDeviceConnections(repository.countDevices());
@@ -209,7 +236,8 @@ public class IoTSimulatorService {
         Instant now = Instant.now();
 
         for (MicrogridDevice d : devices) {
-            if (d.getOperatingState() == DeviceOperatingState.FAULT) {
+            if (d.getOperatingState() == DeviceOperatingState.FAULT
+                    || d.getOperatingState() == DeviceOperatingState.OFFLINE) {
                 continue;
             }
             if (d.getType() == DeviceType.SOLAR_PANEL) {
@@ -473,17 +501,28 @@ public class IoTSimulatorService {
 
         List<TelemetryPayload> recoveryBatch = new ArrayList<>();
         for (MicrogridDevice d : repository.findAllDevicesRaw()) {
-            if (d.getOperatingState() == DeviceOperatingState.FAULT) {
+            if (d.getOperatingState() == DeviceOperatingState.FAULT
+                    || d.getOperatingState() == DeviceOperatingState.OFFLINE) {
                 if (d.getType() == DeviceType.HOME_BATTERY) {
-                    batteryStateMachineService.transitionBattery(
-                            d.getDeviceId(),
-                            BatteryEvent.RECOVER_DEVICE,
-                            "Normal conditions restored by operator",
-                            "SimulationControlCenter",
-                            false
-                    );
+                    if (d.getOperatingState() == DeviceOperatingState.FAULT) {
+                        batteryStateMachineService.transitionBattery(
+                                d.getDeviceId(),
+                                BatteryEvent.RECOVER_DEVICE,
+                                "Normal conditions restored by operator",
+                                "SimulationControlCenter",
+                                false
+                        );
+                    } else {
+                        d.setOperatingState(DeviceOperatingState.IDLE);
+                        d.setBatteryState(BatteryState.IDLE);
+                        d.setConnectionActive(true);
+                        d.setFaultReason(null);
+                        d.setLastUpdated(now);
+                    }
                 } else {
                     d.setOperatingState(DeviceOperatingState.NORMAL);
+                    d.setConnectionActive(true);
+                    d.setDeviceHealthPct(d.getStateOfHealthPct());
                     d.setFaultReason(null);
                     d.setLastUpdated(now);
                 }
@@ -525,14 +564,31 @@ public class IoTSimulatorService {
                 "NORMAL_RESTORED",
                 "ALERT",
                 "NORMAL",
-                "Restored normal solar irradiance, balanced feeder load, and recovered faulted devices",
-                EventSeverity.INFO,
+                "Battery support and normalized solar generation restored microgrid balance across all zones.",
+                EventSeverity.SUCCESS,
                 "SimulationControlCenter",
                 true
         );
         repository.addEvent(evt);
         webSocketHandler.broadcast("EVENT", evt);
         return getSimulationStatus();
+    }
+
+    private void seedDeviceHistory(MicrogridDevice device, Instant now) {
+        for (int s = 8; s >= 1; s--) {
+            Instant ts = now.minusSeconds(s * 15L);
+            double jitter = 0.94 + random.nextDouble() * 0.12;
+            repository.addDeviceTelemetryPoint(device.getDeviceId(), new DeviceTelemetryPoint(
+                    ts,
+                    TIME_LABEL_FMT.format(ts),
+                    round2(device.getCurrentGenerationKw() * jitter),
+                    round2(device.getCurrentConsumptionKw() * jitter),
+                    device.getType() == DeviceType.HOME_BATTERY ? round2(Math.max(15.0, Math.min(99.0, device.getBatteryPercentage() - (s * 0.3)))) : 0.0,
+                    round2(device.getTemperatureC() + (random.nextDouble() - 0.5)),
+                    device.getVoltageV(),
+                    round2(device.getCurrentA() * jitter)
+            ));
+        }
     }
 
     public SimulationStatusResponse simulateDeviceFailure(String targetDeviceId) {
